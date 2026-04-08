@@ -15,6 +15,9 @@ const OPENAI_MODEL_CONFIGS: Record<string, Partial<ModelContextConfig>> = {
   'o3-mini':         { contextWindowSize: 200_000, maxOutputTokens: 65_536 },
   'o1':              { contextWindowSize: 200_000, maxOutputTokens: 100_000 },
   'o1-mini':         { contextWindowSize: 128_000, maxOutputTokens: 65_536 },
+  // DeepSeek 系列——通过 baseURL=https://api.deepseek.com/v1 走 OpenAI 兼容协议
+  'deepseek-chat':     { contextWindowSize: 64_000,  maxOutputTokens: 8_192 },
+  'deepseek-reasoner': { contextWindowSize: 64_000,  maxOutputTokens: 8_192 },
 }
 
 export type OpenAIAdapterOptions = {
@@ -83,9 +86,13 @@ export class OpenAIAdapter extends BaseLLMAdapter {
     options: GenerateSummaryOptions,
   ): Promise<string> {
     const model = options.model ?? this.model
+    // 夹紧到模型实际能生成的 token 数——OpenAI-兼容服务（DeepSeek、Moonshot 等）
+    // 的 max_tokens 上限远低于 OpenAI 本体，硬传 20k 会被服务端 400。
+    const modelCap = this.getModelConfig(model).maxOutputTokens
+    const maxTokens = Math.min(options.maxOutputTokens, modelCap)
     const response = await this.client.chat.completions.create({
       model,
-      max_tokens: options.maxOutputTokens,
+      max_tokens: maxTokens,
       messages: [
         ...this.denormalizeMessages(messages),
         { role: 'user', content: prompt },
