@@ -1,0 +1,191 @@
+import { describe, it, expect, vi } from 'vitest'
+import { CompactionCoordinator } from '../src/compaction/index.js'
+import { BaseLLMAdapter } from '../src/types/adapter.js'
+import type { NormalizedMessage } from '../src/types/message.js'
+import type { ModelContextConfig } from '../src/types/context.js'
+import type { CacheScope } from '../src/types/cache.js'
+import type { TokenCountResult } from '../src/types/adapter.js'
+import { DEFAULT_MICROCOMPACT_CONFIG } from '../src/types/compaction.js'
+
+class MockAdapter extends BaseLLMAdapter {
+  normalizeMessage(raw: unknown): NormalizedMessage { return raw as NormalizedMessage }
+  denormalizeMessages(msgs: NormalizedMessage[]): unknown[] { return msgs }
+  getModelConfig(_: string): ModelContextConfig {
+    return { contextWindowSize: 200_000, maxOutputTokens: 32_000, maxCompactOutputTokens: 20_000 }
+  }
+  supportsPromptCaching() { return false }
+  supportsCacheEditing() { return false }
+  async countTokens(): Promise<TokenCountResult | null> { return null }
+  async generateCompactSummary(): Promise<string> { return '<summary>full compact result</summary>' }
+  injectCacheBreakpoints(msgs: NormalizedMessage[], _: CacheScope): NormalizedMessage[] { return msgs }
+}
+
+function makeMsg(uuid: string, role: NormalizedMessage['role'], text = 'content'): NormalizedMessage {
+  return { uuid, role, content: text, timestamp: new Date() }
+}
+
+function makeConversation(rounds: number): NormalizedMessage[] {
+  const msgs: NormalizedMessage[] = []
+  for (let i = 0; i < rounds; i++) {
+    msgs.push(makeMsg(`u${i}`, 'user', `question ${i}`))
+    msgs.push(makeMsg(`a${i}`, 'assistant', `answer ${i}`))
+  }
+  return msgs
+}
+
+function makeAssistantWithTool(uuid: string, toolId: string, minsAgo = 120): NormalizedMessage {
+  return {
+    uuid, role: 'assistant',
+    content: [{ type: 'tool_use', id: toolId, name: 'Read', input: {} }],
+    timestamp: new Date(Date.now() - minsAgo * 60_000),
+  }
+}
+
+function makeToolResult(uuid: string, toolUseId: string): NormalizedMessage {
+  return {
+    uuid, role: 'user',
+    content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'result' }],
+    timestamp: new Date(),
+  }
+}
+
+describe('CompactionCoordinator', () => {
+  describe('constructor', () => {
+    it('uses default microCompact config when not provided', () => {
+      const coord = new CompactionCoordinator()
+      // Should not throw
+      expect(coord).toBeDefined()
+    })
+
+    it('merges provided config with defaults', () => {
+      const coord = new CompactionCoordinator({
+        microCompact: { ...DEFAULT_MICROCOMPACT_CONFIG, timeBased: { ...DEFAULT_MICROCOMPACT_CONFIG.timeBased, enabled: false } },
+      })
+      expect(coord).toBeDefined()
+    })
+  })
+
+  describe('tryCompact', () => {
+    it('returns type=micro when time-based microcompact triggers', async () => {
+      const coord = new CompactionCoordinator({
+        microCompact: {
+          timeBased: { enabled: true, gapThresholdMinutes: 1, keepRecent: 1 },
+          cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+        },
+      })
+      const msgs = [
+        makeAssistantWithTool('a1', 'tu1'),
+        makeToolResult('u1', 'tu1'),
+        makeAssistantWithTool('a2', 'tu2'),
+        makeToolResult('u2', 'tu2'),
+        makeAssistantWithTool('a3', 'tu3'),
+        makeToolResult('u3', 'tu3'),
+      ]
+      const result = await coord.tryCompact(msgs, new MockAdapter())
+      expect(result.type).toBe('micro')
+    })
+
+    it('falls through to full compact when microcompact does not trigger', async () => {
+      const coord = new CompactionCoordinator({
+        microCompact: {
+          timeBased: { enabled: false, gapThresholdMinutes: 60, keepRecent: 5 },
+          cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+        },
+      })
+      const msgs = makeConversation(3)
+      const result = await coord.tryCompact(msgs, new MockAdapter())
+      expect(result.type).toBe('full')
+    })
+
+    it('uses session memory compaction when configured', async () => {
+      const coord = new CompactionCoordinator({
+        microCompact: {
+          timeBased: { enabled: false, gapThresholdMinutes: 60, keepRecent: 5 },
+          cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+        },
+        sessionMemory: {
+          lastSummarizedIndex: -1,
+          sessionMemorySummary: 'previous session memory',
+          config: { minTokens: 5, minTextBlockMessages: 1, maxTokens: 100 },
+        },
+      })
+      const msgs = Array.from({ length: 10 }, (_, i) =>
+        makeMsg(String(i), i % 2 === 0 ? 'user' : 'assistant', 'x'.repeat(50)),
+      )
+      const result = await coord.tryCompact(msgs, new MockAdapter())
+      // Should use session_memory if keepIndex > 0, else fall to full
+      expect(['session_memory', 'full']).toContain(result.type)
+    })
+
+    it('uses manual trigger when specified', async () => {
+      const coord = new CompactionCoordinator({
+        microCompact: {
+          timeBased: { enabled: false, gapThresholdMinutes: 60, keepRecent: 5 },
+          cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+        },
+      })
+      const adapter = new MockAdapter()
+      const spy = vi.spyOn(adapter, 'generateCompactSummary')
+      await coord.tryCompact(makeConversation(3), adapter, 'manual')
+      // full compact should have been called
+      expect(spy).toHaveBeenCalled()
+    })
+  })
+
+  describe('tryPartialCompact', () => {
+    it('returns type=partial with result', async () => {
+      const coord = new CompactionCoordinator()
+      const msgs = makeConversation(4)
+      const result = await coord.tryPartialCompact(msgs, new MockAdapter(), {
+        direction: 'up_to',
+        pivotIndex: 4,
+      })
+      expect(result.type).toBe('partial')
+      if (result.type === 'partial') {
+        expect(result.result.newMessages.length).toBeGreaterThan(0)
+      }
+    })
+
+    it('handles direction=from', async () => {
+      const coord = new CompactionCoordinator()
+      const msgs = makeConversation(4)
+      const result = await coord.tryPartialCompact(msgs, new MockAdapter(), {
+        direction: 'from',
+        pivotIndex: 2,
+      })
+      expect(result.type).toBe('partial')
+    })
+  })
+
+  describe('tryMicroCompact', () => {
+    it('returns result from time-based microcompact', () => {
+      const coord = new CompactionCoordinator({
+        microCompact: {
+          timeBased: { enabled: true, gapThresholdMinutes: 1, keepRecent: 1 },
+          cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+        },
+      })
+      const msgs = [
+        makeAssistantWithTool('a1', 'tu1'),
+        makeToolResult('u1', 'tu1'),
+        makeAssistantWithTool('a2', 'tu2'),
+        makeToolResult('u2', 'tu2'),
+        makeAssistantWithTool('a3', 'tu3'),
+        makeToolResult('u3', 'tu3'),
+      ]
+      const result = coord.tryMicroCompact(msgs)
+      expect(result.compacted).toBe(true)
+    })
+
+    it('returns compacted=false when time-based disabled', () => {
+      const coord = new CompactionCoordinator({
+        microCompact: {
+          timeBased: { enabled: false, gapThresholdMinutes: 60, keepRecent: 5 },
+          cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+        },
+      })
+      const result = coord.tryMicroCompact(makeConversation(2))
+      expect(result.compacted).toBe(false)
+    })
+  })
+})
