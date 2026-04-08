@@ -14,6 +14,7 @@ Tokamak 是一个与 LLM 供应商无关的上下文窗口管理中间件。它�
 - **反应式回退**：遇到 `prompt_too_long` 错误时自动触发 `reactive-compact`，而不是让调用方自己兜底
 - **压缩后重注入**：`PostCompactCleanupChain` + 文件/技能重注入，保证压缩不会丢工作上下文
 - **供应商无关**：内置 `AnthropicAdapter` / `OpenAIAdapter`，自定义适配器继承 `BaseLLMAdapter` 即可；Anthropic / OpenAI SDK 是**可选** peer dep
+- **可插拔 Compact Prompt 策略**：内置 `claudeCompactPromptStrategy`（与旧行为字节相等）和 `openaiCompactPromptStrategy`（针对 GPT 优化的 Markdown 版本）；通过 `CompactPromptStrategy` 接口支持自定义；`OpenAIAdapter` 默认使用 OpenAI 版 prompt，其它 adapter 默认 Claude 版
 - **可选能力**：语义去重（需注入 embedder）、跨会话长期记忆（`InMemoryStore` / `FileStore`）、对话树分支、异步压缩调度器
 - **严格类型**：TypeScript strict + `exactOptionalPropertyTypes` + `noUncheckedIndexedAccess`
 - **遥测友好**：所有压缩事件走 `TelemetryEmitter` 接口，默认 no-op，可接入任意 observability 栈
@@ -144,6 +145,37 @@ class MyAdapter extends BaseLLMAdapter {
     // 调用你的 LLM 生成全量压缩摘要
   }
 }
+```
+
+自定义适配器可通过 override `compactPromptStrategy` getter 声明自己的默认 prompt 策略：
+
+```typescript
+import {
+  BaseLLMAdapter,
+  openaiCompactPromptStrategy,
+  type CompactPromptStrategy,
+} from 'tokamak'
+
+class MyAdapter extends BaseLLMAdapter {
+  // ... 其它必需方法 ...
+
+  override get compactPromptStrategy(): CompactPromptStrategy {
+    return openaiCompactPromptStrategy  // 或你自己实现的 CompactPromptStrategy
+  }
+}
+```
+
+也可以在 `ContextWindowManager` 构造时通过 `compaction.promptStrategy` 指定协调器级别的默认策略。解析顺序（从高到低）：per-call → coordinator config → adapter default → Claude fallback。
+
+```typescript
+const manager = new ContextWindowManager({
+  adapter,
+  model: 'claude-sonnet-4-6',
+  autoCompact: true,
+  compaction: {
+    promptStrategy: openaiCompactPromptStrategy,  // 协调器级别默认，覆盖 adapter 默认
+  },
+})
 ```
 
 ## 开发
