@@ -179,6 +179,8 @@ export type PartialCompactOptions = {
   trigger?: CompactionTrigger
   customInstructions?: string
   model?: string
+  /** Optional compact prompt strategy override (per-call). Wins over coordinator default. */
+  promptStrategy?: CompactPromptStrategy
 }
 
 export const DEFAULT_MICROCOMPACT_CONFIG: MicrocompactConfig = {
@@ -192,4 +194,39 @@ export const DEFAULT_MICROCOMPACT_CONFIG: MicrocompactConfig = {
     triggerThreshold: 10,
     keepRecent: 5,
   },
+}
+
+// ── Compact prompt strategy (pluggable prompt builders) ────────────────────────
+
+/**
+ * Options passed to a compact prompt strategy when building full or partial prompts.
+ * `dedupAnnotation` is pre-rendered by the caller via `buildDedupAnnotation()`;
+ * strategies decide how to embed it into their specific format.
+ */
+export interface CompactPromptOptions {
+  customInstructions?: string | undefined
+  dedupAnnotation?: string | undefined
+}
+
+/** Options for incremental compact prompts — adds the previous summary to merge into. */
+export interface IncrementalCompactPromptOptions extends CompactPromptOptions {
+  previousSummary: string
+}
+
+/**
+ * A pluggable compact prompt strategy. Built-in implementations:
+ *   - `claudeCompactPromptStrategy` — byte-equal wrapper over the legacy Claude prompt
+ *   - `openaiCompactPromptStrategy` — Markdown-scaffolded variant for GPT-family models
+ *
+ * External callers may implement this interface to customize prompt construction
+ * without forking the library. The strategy is selected via a 4-level resolution
+ * chain: per-call options → coordinator config → adapter default → Claude fallback.
+ *
+ * `name` is used only for telemetry / debugging; it does not drive routing.
+ */
+export interface CompactPromptStrategy {
+  readonly name: string
+  buildFull(opts: CompactPromptOptions): string
+  buildPartial(opts: CompactPromptOptions): string
+  buildIncremental(opts: IncrementalCompactPromptOptions): string
 }
