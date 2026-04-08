@@ -22,6 +22,8 @@ import {
   calculateMessagesToKeepIndex,
   adjustIndexToPreserveAPIInvariants,
   partialCompact,
+  claudeCompactPromptStrategy,
+  openaiCompactPromptStrategy,
   // Cache
   CachePartitionManager,
   CacheBreakDetector,
@@ -110,6 +112,13 @@ describe('src/index.ts exports', () => {
     expect(calculateMessagesToKeepIndex).toBeDefined()
     expect(adjustIndexToPreserveAPIInvariants).toBeDefined()
     expect(partialCompact).toBeDefined()
+  })
+
+  it('exports compact prompt strategies', () => {
+    expect(claudeCompactPromptStrategy).toBeDefined()
+    expect(claudeCompactPromptStrategy.name).toBe('claude')
+    expect(openaiCompactPromptStrategy).toBeDefined()
+    expect(openaiCompactPromptStrategy.name).toBe('openai')
   })
 
   it('exports cache utilities', () => {

@@ -118,6 +118,15 @@ export {
 } from './compaction/session-memory/index-calculator.js'
 export { adjustIndexToPreserveAPIInvariants } from './compaction/session-memory/invariant-adjuster.js'
 
+// ── 可插拔 Compact Prompt 策略 ─────────────────────────────────────────────────
+export type {
+  CompactPromptStrategy,
+  CompactPromptOptions,
+  IncrementalCompactPromptOptions,
+} from './types/compaction.js'
+export { claudeCompactPromptStrategy } from './compaction/full/prompt-strategy.js'
+export { openaiCompactPromptStrategy } from './compaction/full/prompt-strategy-openai.js'
+
 // ── 缓存模块（可单独使用） ─────────────────────────────────────────────────────
 export { CachePartitionManager } from './cache/partition-manager.js'
 export { CacheBreakDetector, hashPromptState } from './cache/breakpoint-detector.js'
