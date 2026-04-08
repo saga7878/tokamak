@@ -179,7 +179,7 @@ export type PartialCompactOptions = {
   trigger?: CompactionTrigger
   customInstructions?: string
   model?: string
-  /** Optional compact prompt strategy override (per-call). Wins over coordinator default. */
+  /** 可选的 compact prompt 策略覆盖（per-call），4 级解析链中的最高优先级：per-call → coordinator config → adapter default → Claude fallback */
   promptStrategy?: CompactPromptStrategy
 }
 
@@ -210,6 +210,7 @@ export interface CompactPromptOptions {
 
 /** Options for incremental compact prompts — adds the previous summary to merge into. */
 export interface IncrementalCompactPromptOptions extends CompactPromptOptions {
+  /** 上一轮压缩产出的原始摘要文本，非空字符串 */
   previousSummary: string
 }
 
@@ -226,7 +227,10 @@ export interface IncrementalCompactPromptOptions extends CompactPromptOptions {
  */
 export interface CompactPromptStrategy {
   readonly name: string
+  /** 构建全量压缩 prompt——用于完整对话历史的压缩 */
   buildFull(opts: CompactPromptOptions): string
+  /** 构建部分压缩 prompt——用于定向压缩（只摘要对话的一段） */
   buildPartial(opts: CompactPromptOptions): string
+  /** 构建增量压缩 prompt——用于把新内容合并进已有的上一轮摘要 */
   buildIncremental(opts: IncrementalCompactPromptOptions): string
 }
