@@ -3,7 +3,6 @@ import type {
   CompactionResult,
   PartialCompactOptions,
   CompactPromptStrategy,
-  CompactPromptOptions,
 } from '../../types/compaction.js'
 import type { BaseLLMAdapter } from '../../types/adapter.js'
 import type { MessageImportanceScore } from '../../semantic/dedup-scorer.js'
@@ -56,6 +55,13 @@ export async function fullCompact(
   options: FullCompactOptions = {},
 ): Promise<CompactionResult> {
   const trigger = options.trigger ?? 'auto'
+
+  // 尽早解析策略——misconfigured strategy 应该在任何压缩工作开始前就失败
+  const strategy: CompactPromptStrategy =
+    options.promptStrategy
+    ?? adapter.compactPromptStrategy
+    ?? claudeCompactPromptStrategy
+
   const preCompactTokenCount = estimateMessagesTokens(messages)
 
   // 保留最近 messagesToKeepCount 条消息不参与摘要（可选）
@@ -63,20 +69,17 @@ export async function fullCompact(
   const toSummarize = keepCount > 0 ? messages.slice(0, -keepCount) : messages
   const toKeep = keepCount > 0 ? messages.slice(-keepCount) : []
 
+  // buildDedupAnnotation 在没有冗余消息时返回空字符串；把 '' 收拢为 undefined，
+  // 避免把空注释塞给策略。
   const dedupAnnotation =
     options.dedupScores && options.dedupScores.length > 0
       ? buildDedupAnnotation(options.dedupScores, messages) || undefined
       : undefined
 
-  const strategy: CompactPromptStrategy =
-    options.promptStrategy
-    ?? adapter.compactPromptStrategy
-    ?? claudeCompactPromptStrategy
-
-  const promptOptions: CompactPromptOptions = {}
-  if (options.customInstructions !== undefined) promptOptions.customInstructions = options.customInstructions
-  if (dedupAnnotation !== undefined) promptOptions.dedupAnnotation = dedupAnnotation
-  const prompt = strategy.buildFull(promptOptions)
+  const prompt = strategy.buildFull({
+    customInstructions: options.customInstructions,
+    dedupAnnotation,
+  })
 
   // PTL 重试：最多 MAX_COMPACT_STREAMING_RETRIES 次，按 token gap 截断足够多的旧轮次后重试
   let messagesForSummary = stripImages(toSummarize)
@@ -148,6 +151,14 @@ export async function partialCompact(
   options: PartialCompactOptions,
 ): Promise<CompactionResult> {
   const { direction, pivotIndex, trigger = 'auto' } = options
+
+  // 尽早解析策略——misconfigured strategy 应该在 toSummarize.length === 0
+  // 的 no-op 早退分支之前就失败，避免在空输入时静默吞掉配置错误。
+  const strategy: CompactPromptStrategy =
+    options.promptStrategy
+    ?? adapter.compactPromptStrategy
+    ?? claudeCompactPromptStrategy
+
   const preCompactTokenCount = estimateMessagesTokens(messages)
 
   let toSummarize: NormalizedMessage[]
@@ -171,14 +182,9 @@ export async function partialCompact(
     }
   }
 
-  const strategy: CompactPromptStrategy =
-    options.promptStrategy
-    ?? adapter.compactPromptStrategy
-    ?? claudeCompactPromptStrategy
-
-  const partialPromptOptions: CompactPromptOptions = {}
-  if (options.customInstructions !== undefined) partialPromptOptions.customInstructions = options.customInstructions
-  const prompt = strategy.buildPartial(partialPromptOptions)
+  const prompt = strategy.buildPartial({
+    customInstructions: options.customInstructions,
+  })
 
   let messagesForSummary = stripImages(toSummarize)
   let summary: string | null = null
