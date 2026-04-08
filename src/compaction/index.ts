@@ -155,6 +155,9 @@ export class CompactionCoordinator {
       const embedder = (text: string) => adapter.embedText!(text)
       fullCompactOptions.dedupScores = await scorer.scoreMessages(messages, embedder)
     }
+    // 条件 spread（而非直接赋值）：FullCompactOptions.promptStrategy 字段的类型是
+    // bare `?: CompactPromptStrategy`（没有 `| undefined`），在 exactOptionalPropertyTypes
+    // 下，把可能 undefined 的值直接赋进去会是 type error。只在有真实值时才加字段。
     const fullResult = await fullCompact(messages, adapter, {
       ...fullCompactOptions,
       trigger,
@@ -178,9 +181,8 @@ export class CompactionCoordinator {
     adapter: BaseLLMAdapter,
     options: PartialCompactOptions,
   ): Promise<CompactionCoordinatorResult> {
-    // Per-call override wins; fall back to coordinator-level default.
-    // The low-level `partialCompact` then applies the remaining fallback levels
-    // (adapter default, then hardcoded Claude).
+    // Per-call 覆盖优先；无则回退到协调器级默认值。
+    // 低层 `partialCompact` 随后继续把剩余的回退层级（adapter 默认 → Claude 硬兜底）走完。
     const mergedStrategy = options.promptStrategy ?? this.config.promptStrategy
     const mergedOptions: PartialCompactOptions =
       mergedStrategy !== undefined
@@ -217,3 +219,21 @@ export class CompactionCoordinator {
     })
   }
 }
+
+// ── 编译期类型锁（规格 §3.3 Finding 1） ─────────────────────────────────────────
+//
+// 下面这个类型别名是一个编译期断言：若 `CompactionCoordinatorConfig.fullCompact`
+// 子配置类型被弱化（有人把 `promptStrategy` 又加回去），`_assertNoPromptStrategyInFullCompactSubConfig`
+// 会被 TypeScript 拒绝编译，`pnpm typecheck` 立刻失败。
+//
+// 这一锁定在 `src/compaction/index.ts` 里（而非测试文件），原因是测试目录不在
+// 默认 `tsconfig.json` 的 include 里——把断言放进 src 确保每次 typecheck 都真正检查到它。
+//
+// 破坏方式：把 Omit 的第二个参数去掉，变成 `Omit<FullCompactOptions, 'trigger'>`。
+// 修复后再次 typecheck 即可——这里没有运行时代价，只是一个类型命名。
+type _AssertNoPromptStrategyInFullCompactSubConfig =
+  'promptStrategy' extends keyof NonNullable<CompactionCoordinatorConfig['fullCompact']>
+    ? ['ERROR: CompactionCoordinatorConfig.fullCompact must Omit promptStrategy — see spec §3.3 Finding 1']
+    : true
+const _promptStrategyOmitLockProof: _AssertNoPromptStrategyInFullCompactSubConfig = true
+void _promptStrategyOmitLockProof

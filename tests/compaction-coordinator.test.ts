@@ -6,7 +6,7 @@ import type { ModelContextConfig } from '../src/types/context.js'
 import type { CacheScope } from '../src/types/cache.js'
 import type { TokenCountResult } from '../src/types/adapter.js'
 import { DEFAULT_MICROCOMPACT_CONFIG } from '../src/types/compaction.js'
-import type { CompactPromptStrategy, CompactionCoordinatorConfig as CoordConfig } from '../src/compaction/index.js'
+import type { CompactPromptStrategy } from '../src/types/compaction.js'
 
 class MockAdapter extends BaseLLMAdapter {
   normalizeMessage(raw: unknown): NormalizedMessage { return raw as NormalizedMessage }
@@ -17,32 +17,29 @@ class MockAdapter extends BaseLLMAdapter {
   supportsPromptCaching() { return false }
   supportsCacheEditing() { return false }
   async countTokens(): Promise<TokenCountResult | null> { return null }
-  async generateCompactSummary(_msgs: NormalizedMessage[]): Promise<string> { return '<summary>full compact result</summary>' }
+  async generateCompactSummary(
+    _msgs: NormalizedMessage[],
+    _prompt?: string,
+    _opts?: { maxOutputTokens: number; model?: string },
+  ): Promise<string> {
+    return '<summary>full compact result</summary>'
+  }
   injectCacheBreakpoints(msgs: NormalizedMessage[], _: CacheScope): NormalizedMessage[] { return msgs }
 }
 
 // Capturing variant of MockAdapter — records the prompt argument of
 // generateCompactSummary. Used by promptStrategy resolution tests.
-class CapturingMockAdapter extends BaseLLMAdapter {
+class CapturingMockAdapter extends MockAdapter {
   lastPrompt: string | null = null
 
-  normalizeMessage(raw: unknown): NormalizedMessage { return raw as NormalizedMessage }
-  denormalizeMessages(m: NormalizedMessage[]): unknown[] { return m }
-  getModelConfig(_: string): ModelContextConfig {
-    return { contextWindowSize: 200_000, maxOutputTokens: 32_000, maxCompactOutputTokens: 20_000 }
-  }
-  supportsPromptCaching() { return false }
-  supportsCacheEditing() { return false }
-  async countTokens(): Promise<TokenCountResult | null> { return null }
-  async generateCompactSummary(
+  override async generateCompactSummary(
     _msgs: NormalizedMessage[],
-    prompt: string,
-    _opts: { maxOutputTokens: number; model?: string },
+    prompt?: string,
+    _opts?: { maxOutputTokens: number; model?: string },
   ): Promise<string> {
-    this.lastPrompt = prompt
+    this.lastPrompt = prompt ?? null
     return '<summary>captured</summary>'
   }
-  injectCacheBreakpoints(msgs: NormalizedMessage[], _: CacheScope): NormalizedMessage[] { return msgs }
 }
 
 function makeMsg(uuid: string, role: NormalizedMessage['role'], text = 'content'): NormalizedMessage {
@@ -311,11 +308,12 @@ describe('CompactionCoordinator.promptStrategy default forwarding', () => {
       microCompact: DEFAULT_MICROCOMPACT_CONFIG,
       promptStrategy: SENTINEL_STRATEGY,
     })
-    await coordinator.tryPartialCompact(makeConversation(4), adapter, {
+    const result = await coordinator.tryPartialCompact(makeConversation(4), adapter, {
       direction: 'up_to',
       pivotIndex: 2,
       trigger: 'manual',
     })
+    expect(result.type).toBe('partial')
     expect(adapter.lastPrompt).toBe('COORD_PARTIAL')
   })
 
@@ -334,20 +332,10 @@ describe('CompactionCoordinator.promptStrategy default forwarding', () => {
     expect(adapter.lastPrompt).toBe('PER_CALL_PARTIAL')
   })
 
-  it('type-level lock: compaction.fullCompact.promptStrategy is a TS error (Finding 1)', () => {
-    // This test has no runtime assertions — its value is the `@ts-expect-error`
-    // directive below. If the Omit lock in CompactionCoordinatorConfig is
-    // removed or weakened, the directive will become unused and TypeScript
-    // will fail compilation with "Unused '@ts-expect-error' directive".
-    //
-    // Spec §5.2 "type-level lock test".
-
-    // @ts-expect-error — promptStrategy must NOT be settable under fullCompact sub-config
-    const bad: CoordConfig = {
-      microCompact: DEFAULT_MICROCOMPACT_CONFIG,
-      fullCompact: { promptStrategy: SENTINEL_STRATEGY },
-    }
-    void bad  // silence unused-variable lint
-    expect(true).toBe(true)
-  })
+  // Type-level enforcement of the Omit lock (spec §3.3 Finding 1) lives as
+  // a compile-time type assertion at the bottom of `src/compaction/index.ts`
+  // rather than as an `@ts-expect-error` test here — the project's default
+  // `tsconfig.json` excludes the `tests/` directory, so a test-file directive
+  // would never run at CI time. See `_AssertNoPromptStrategyInFullCompactSubConfig`
+  // in `src/compaction/index.ts`.
 })
