@@ -1,5 +1,10 @@
 import type { NormalizedMessage } from '../../types/message.js'
-import type { CompactionResult, PartialCompactOptions } from '../../types/compaction.js'
+import type {
+  CompactionResult,
+  PartialCompactOptions,
+  CompactPromptStrategy,
+  CompactPromptOptions,
+} from '../../types/compaction.js'
 import type { BaseLLMAdapter } from '../../types/adapter.js'
 import type { MessageImportanceScore } from '../../semantic/dedup-scorer.js'
 import { estimateMessagesTokens, estimateMessageTokens } from '../../token/estimator.js'
@@ -9,8 +14,9 @@ import {
   createUUID,
 } from '../../utils/message-helpers.js'
 import { groupMessagesByApiRound, flattenApiRounds } from '../../utils/grouping.js'
-import { buildCompactPrompt, buildPartialCompactPrompt, buildDedupAnnotation } from './prompt-builder.js'
+import { buildDedupAnnotation } from './prompt-builder.js'
 import { formatCompactSummary, wrapSummaryAsContext } from './summary-formatter.js'
+import { claudeCompactPromptStrategy } from './prompt-strategy.js'
 
 /** 来自 Claude Code compact.ts:131 — MAX_COMPACT_STREAMING_RETRIES = 2 */
 const MAX_COMPACT_STREAMING_RETRIES = 2
@@ -29,6 +35,11 @@ export type FullCompactOptions = {
   model?: string
   /** 语义去重评分结果，用于引导 LLM 对冗余消息进行更积极的压缩 */
   dedupScores?: MessageImportanceScore[]
+  /**
+   * 可选的 compact prompt 策略覆盖（per-call）。在 4 级解析链中优先级最高：
+   * `per-call` → `coordinator config` → `adapter default` → `Claude fallback`。
+   */
+  promptStrategy?: CompactPromptStrategy
 }
 
 /**
@@ -52,14 +63,20 @@ export async function fullCompact(
   const toSummarize = keepCount > 0 ? messages.slice(0, -keepCount) : messages
   const toKeep = keepCount > 0 ? messages.slice(-keepCount) : []
 
-  let effectiveInstructions = options.customInstructions
-  if (options.dedupScores && options.dedupScores.length > 0) {
-    const annotation = buildDedupAnnotation(options.dedupScores, messages)
-    if (annotation) {
-      effectiveInstructions = (effectiveInstructions ?? '') + annotation
-    }
-  }
-  const prompt = buildCompactPrompt(effectiveInstructions)
+  const dedupAnnotation =
+    options.dedupScores && options.dedupScores.length > 0
+      ? buildDedupAnnotation(options.dedupScores, messages) || undefined
+      : undefined
+
+  const strategy: CompactPromptStrategy =
+    options.promptStrategy
+    ?? adapter.compactPromptStrategy
+    ?? claudeCompactPromptStrategy
+
+  const promptOptions: CompactPromptOptions = {}
+  if (options.customInstructions !== undefined) promptOptions.customInstructions = options.customInstructions
+  if (dedupAnnotation !== undefined) promptOptions.dedupAnnotation = dedupAnnotation
+  const prompt = strategy.buildFull(promptOptions)
 
   // PTL 重试：最多 MAX_COMPACT_STREAMING_RETRIES 次，按 token gap 截断足够多的旧轮次后重试
   let messagesForSummary = stripImages(toSummarize)
@@ -154,7 +171,14 @@ export async function partialCompact(
     }
   }
 
-  const prompt = buildPartialCompactPrompt(options.customInstructions)
+  const strategy: CompactPromptStrategy =
+    options.promptStrategy
+    ?? adapter.compactPromptStrategy
+    ?? claudeCompactPromptStrategy
+
+  const partialPromptOptions: CompactPromptOptions = {}
+  if (options.customInstructions !== undefined) partialPromptOptions.customInstructions = options.customInstructions
+  const prompt = strategy.buildPartial(partialPromptOptions)
 
   let messagesForSummary = stripImages(toSummarize)
   let summary: string | null = null
