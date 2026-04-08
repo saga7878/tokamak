@@ -4,6 +4,7 @@ import type { ModelContextConfig } from '../types/context.js'
 import type { CacheScope } from '../types/cache.js'
 import type { GenerateSummaryOptions, TokenCountResult } from '../types/adapter.js'
 import { BaseLLMAdapter } from '../types/adapter.js'
+import { openaiCompactPromptStrategy } from '../compaction/full/prompt-strategy-openai.js'
 
 const MAX_COMPACT_OUTPUT_TOKENS = 20_000
 
@@ -42,6 +43,10 @@ export class OpenAIAdapter extends BaseLLMAdapter {
 
   supportsCacheEditing(): boolean {
     return false
+  }
+
+  override get compactPromptStrategy() {
+    return openaiCompactPromptStrategy
   }
 
   getModelConfig(model: string): ModelContextConfig {

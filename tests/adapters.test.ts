@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { AnthropicAdapter } from '../src/adapters/anthropic.js'
 import { OpenAIAdapter } from '../src/adapters/openai.js'
+import { openaiCompactPromptStrategy } from '../src/compaction/full/prompt-strategy-openai.js'
 import type { NormalizedMessage } from '../src/types/message.js'
 import type { ModelContextConfig } from '../src/types/context.js'
 import type { CacheScope } from '../src/types/cache.js'
@@ -529,5 +530,19 @@ describe('BaseLLMAdapter.compactPromptStrategy', () => {
   it('defaults to undefined (caller must fall back to claude strategy)', () => {
     const a = new StubAdapter()
     expect(a.compactPromptStrategy).toBeUndefined()
+  })
+})
+
+describe('OpenAIAdapter.compactPromptStrategy', () => {
+  it('returns openaiCompactPromptStrategy by default', () => {
+    const adapter = new OpenAIAdapter({ client: {} as never, model: 'gpt-4o' })
+    expect(adapter.compactPromptStrategy).toBe(openaiCompactPromptStrategy)
+  })
+})
+
+describe('AnthropicAdapter.compactPromptStrategy', () => {
+  it('returns undefined (inherits base default, falls back to claude at resolution time)', () => {
+    const adapter = new AnthropicAdapter({ client: {} as never, model: 'claude-sonnet-4-6' })
+    expect(adapter.compactPromptStrategy).toBeUndefined()
   })
 })
