@@ -59,7 +59,7 @@ export async function fullCompact(
   // 尽早解析策略——misconfigured strategy 应该在任何压缩工作开始前就失败
   const strategy: CompactPromptStrategy =
     options.promptStrategy
-    ?? adapter.compactPromptStrategy
+    ?? adapter.compactPromptStrategyFor(options.model)
     ?? claudeCompactPromptStrategy
 
   const preCompactTokenCount = estimateMessagesTokens(messages)
@@ -156,7 +156,7 @@ export async function partialCompact(
   // 的 no-op 早退分支之前就失败，避免在空输入时静默吞掉配置错误。
   const strategy: CompactPromptStrategy =
     options.promptStrategy
-    ?? adapter.compactPromptStrategy
+    ?? adapter.compactPromptStrategyFor(options.model)
     ?? claudeCompactPromptStrategy
 
   const preCompactTokenCount = estimateMessagesTokens(messages)

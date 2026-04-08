@@ -1,5 +1,5 @@
 import type { NormalizedMessage } from '../types/message.js'
-import type { CompactionResult } from '../types/compaction.js'
+import type { CompactionResult, CompactPromptStrategy } from '../types/compaction.js'
 import type { BaseLLMAdapter } from '../types/adapter.js'
 import { fullCompact } from './full/compactor.js'
 import { createUUID } from '../utils/message-helpers.js'
@@ -37,7 +37,7 @@ export class AsyncCompactionScheduler {
     sessionKey: string,
     messages: NormalizedMessage[],
     adapter: BaseLLMAdapter,
-    options?: { trigger?: 'auto' | 'manual' },
+    options?: { trigger?: 'auto' | 'manual'; promptStrategy?: CompactPromptStrategy | undefined },
   ): void {
     // If there's an existing task for this session, cancel it
     if (this.tasks.has(sessionKey)) {
@@ -66,6 +66,7 @@ export class AsyncCompactionScheduler {
       try {
         const result = await fullCompact(snapshot, adapter, {
           trigger: options?.trigger ?? 'auto',
+          promptStrategy: options?.promptStrategy,
         })
 
         if (cancelled) return

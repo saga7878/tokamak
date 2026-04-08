@@ -49,6 +49,19 @@ export class OpenAIAdapter extends BaseLLMAdapter {
     return openaiCompactPromptStrategy
   }
 
+  /**
+   * 模型感知策略解析：只对 OPENAI_MODEL_CONFIGS 中列出的已知 OpenAI / 兼容模型
+   * 返回 `openaiCompactPromptStrategy`；对未知模型（如通过 baseURL 转接的 Claude、
+   * Gemini 等）返回 `undefined`，使解析链回退到 `claudeCompactPromptStrategy`。
+   *
+   * 这样避免在 per-call model override 指向非 OpenAI 后端时悄悄发送错误 prompt。
+   */
+  override compactPromptStrategyFor(model?: string): import('../types/compaction.js').CompactPromptStrategy | undefined {
+    const effective = model ?? this.model
+    const isKnownOpenAI = Object.keys(OPENAI_MODEL_CONFIGS).some(k => effective.includes(k))
+    return isKnownOpenAI ? openaiCompactPromptStrategy : undefined
+  }
+
   getModelConfig(model: string): ModelContextConfig {
     const key = Object.keys(OPENAI_MODEL_CONFIGS).find(k => model.includes(k)) ?? model
     const override = OPENAI_MODEL_CONFIGS[key] ?? {}

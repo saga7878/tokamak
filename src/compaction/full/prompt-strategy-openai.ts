@@ -155,9 +155,9 @@ function buildIncrementalPrompt(opts: IncrementalCompactPromptOptions): string {
   )
 }
 
-export const openaiCompactPromptStrategy: CompactPromptStrategy = {
+export const openaiCompactPromptStrategy: CompactPromptStrategy = Object.freeze({
   name: 'openai',
   buildFull: buildFullPrompt,
   buildPartial: buildPartialPrompt,
   buildIncremental: buildIncrementalPrompt,
-}
+})

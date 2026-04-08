@@ -31,7 +31,7 @@ export async function incrementalCompact(
   // 尽早解析策略——misconfigured strategy 应该在任何压缩工作开始前就失败
   const strategy: CompactPromptStrategy =
     options.promptStrategy
-    ?? adapter.compactPromptStrategy
+    ?? adapter.compactPromptStrategyFor(options.model)
     ?? claudeCompactPromptStrategy
 
   const preCompactTokenCount = estimateMessagesTokens(messages)

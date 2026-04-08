@@ -37,7 +37,7 @@ function joinInstructions(
   return parts.join('')
 }
 
-export const claudeCompactPromptStrategy: CompactPromptStrategy = {
+export const claudeCompactPromptStrategy: CompactPromptStrategy = Object.freeze({
   name: 'claude',
   buildFull(opts: CompactPromptOptions): string {
     return buildCompactPrompt(joinInstructions(opts.customInstructions, opts.dedupAnnotation))
@@ -51,4 +51,4 @@ export const claudeCompactPromptStrategy: CompactPromptStrategy = {
       joinInstructions(opts.customInstructions, opts.dedupAnnotation),
     )
   },
-}
+})

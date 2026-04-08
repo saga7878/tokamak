@@ -94,19 +94,31 @@ export abstract class BaseLLMAdapter {
   // ── 可选：可插拔 compact prompt 策略 ────────────────────────────────────
 
   /**
-   * 适配器推荐的 compact prompt 策略。
+   * 适配器推荐的 compact prompt 策略（不感知模型，向后兼容）。
    *
-   * 默认返回 `undefined`。解析方会沿 4 级链回退：
-   * `per-call` → `coordinator config` → `adapter default` → `claudeCompactPromptStrategy`。
-   *
-   * 这里返回 `undefined`（而非直接 import `claudeCompactPromptStrategy`）
-   * 是刻意的——避免让 `src/types/adapter.ts` 依赖 `src/compaction/`，
-   * 防止模块层级倒置。
-   *
-   * 子类若想内置特定的策略默认值（例如 `OpenAIAdapter` 返回
-   * `openaiCompactPromptStrategy`），应 override 此 getter。
+   * 默认返回 `undefined`。解析链优先使用 `compactPromptStrategyFor`（模型感知版），
+   * 此 getter 保留是为了向后兼容——子类若只覆盖此 getter 而不覆盖
+   * `compactPromptStrategyFor`，仍能正常工作（通过默认实现委托）。
    */
   get compactPromptStrategy(): CompactPromptStrategy | undefined {
     return undefined
+  }
+
+  /**
+   * 根据有效压缩模型解析 compact prompt 策略（模型感知版）。
+   *
+   * 默认实现委托给 `this.compactPromptStrategy`（忽略 model 参数），
+   * 因此已覆盖 getter 的子类无需改动。
+   *
+   * 子类可 override 此方法以实现模型感知的策略选择（例如：
+   * `OpenAIAdapter` 仅对 OpenAI 系列模型返回 `openaiCompactPromptStrategy`，
+   * 对未知 / 兼容网关的非 OpenAI 模型返回 `undefined`，使其回退到 Claude 策略）。
+   *
+   * @param model 实际用于压缩的模型 ID（`options.model ?? adapter 默认模型`）。
+   *              传 `undefined` 表示使用适配器默认模型。
+   */
+  compactPromptStrategyFor(model?: string): CompactPromptStrategy | undefined {
+    void model  // default: model-agnostic, delegate to getter
+    return this.compactPromptStrategy
   }
 }
