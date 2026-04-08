@@ -179,7 +179,10 @@ export type PartialCompactOptions = {
   trigger?: CompactionTrigger
   customInstructions?: string
   model?: string
-  /** 可选的 compact prompt 策略覆盖（per-call），4 级解析链中的最高优先级：per-call → coordinator config → adapter default → Claude fallback */
+  /**
+   * 可选的 compact prompt 策略覆盖（per-call）。在 4 级解析链中优先级最高：
+   * `per-call` → `coordinator config` → `adapter default` → `Claude fallback`。
+   */
   promptStrategy?: CompactPromptStrategy
 }
 
