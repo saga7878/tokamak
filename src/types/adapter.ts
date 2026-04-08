@@ -91,21 +91,20 @@ export abstract class BaseLLMAdapter {
     summary: string,
   ): Promise<CompactionQualityScore | null>
 
-  // ── Optional: pluggable compact prompt strategy ───────────────────────
+  // ── 可选：可插拔 compact prompt 策略 ────────────────────────────────────
 
   /**
-   * Adapter-recommended compact prompt strategy.
+   * 适配器推荐的 compact prompt 策略。
    *
-   * Default: `undefined`. Callers resolving the prompt strategy fall back
-   * through coordinator config → adapter default → hardcoded Claude strategy.
+   * 默认返回 `undefined`。解析方会沿 4 级链回退：
+   * `per-call` → `coordinator config` → `adapter default` → `claudeCompactPromptStrategy`。
    *
-   * Returning `undefined` here (instead of importing and returning
-   * `claudeCompactPromptStrategy`) keeps `src/types/adapter.ts` free of any
-   * dependency on `src/compaction/`, avoiding a module-layer inversion.
+   * 这里返回 `undefined`（而非直接 import `claudeCompactPromptStrategy`）
+   * 是刻意的——避免让 `src/types/adapter.ts` 依赖 `src/compaction/`，
+   * 防止模块层级倒置。
    *
-   * Subclasses that want to ship an adapter-specific default (e.g.,
-   * `OpenAIAdapter` returning `openaiCompactPromptStrategy`) should override
-   * this getter.
+   * 子类若想内置特定的策略默认值（例如 `OpenAIAdapter` 返回
+   * `openaiCompactPromptStrategy`），应 override 此 getter。
    */
   get compactPromptStrategy(): CompactPromptStrategy | undefined {
     return undefined
