@@ -6,6 +6,7 @@ import type { ModelContextConfig } from '../src/types/context.js'
 import type { CacheScope } from '../src/types/cache.js'
 import type { TokenCountResult } from '../src/types/adapter.js'
 import { DEFAULT_MICROCOMPACT_CONFIG } from '../src/types/compaction.js'
+import type { CompactPromptStrategy, CompactionCoordinatorConfig as CoordConfig } from '../src/compaction/index.js'
 
 class MockAdapter extends BaseLLMAdapter {
   normalizeMessage(raw: unknown): NormalizedMessage { return raw as NormalizedMessage }
@@ -17,6 +18,30 @@ class MockAdapter extends BaseLLMAdapter {
   supportsCacheEditing() { return false }
   async countTokens(): Promise<TokenCountResult | null> { return null }
   async generateCompactSummary(_msgs: NormalizedMessage[]): Promise<string> { return '<summary>full compact result</summary>' }
+  injectCacheBreakpoints(msgs: NormalizedMessage[], _: CacheScope): NormalizedMessage[] { return msgs }
+}
+
+// Capturing variant of MockAdapter — records the prompt argument of
+// generateCompactSummary. Used by promptStrategy resolution tests.
+class CapturingMockAdapter extends BaseLLMAdapter {
+  lastPrompt: string | null = null
+
+  normalizeMessage(raw: unknown): NormalizedMessage { return raw as NormalizedMessage }
+  denormalizeMessages(m: NormalizedMessage[]): unknown[] { return m }
+  getModelConfig(_: string): ModelContextConfig {
+    return { contextWindowSize: 200_000, maxOutputTokens: 32_000, maxCompactOutputTokens: 20_000 }
+  }
+  supportsPromptCaching() { return false }
+  supportsCacheEditing() { return false }
+  async countTokens(): Promise<TokenCountResult | null> { return null }
+  async generateCompactSummary(
+    _msgs: NormalizedMessage[],
+    prompt: string,
+    _opts: { maxOutputTokens: number; model?: string },
+  ): Promise<string> {
+    this.lastPrompt = prompt
+    return '<summary>captured</summary>'
+  }
   injectCacheBreakpoints(msgs: NormalizedMessage[], _: CacheScope): NormalizedMessage[] { return msgs }
 }
 
@@ -250,5 +275,79 @@ describe('CompactionCoordinator', () => {
       const result = coord.tryMicroCompact(makeConversation(2))
       expect(result.compacted).toBe(false)
     })
+  })
+})
+
+describe('CompactionCoordinator.promptStrategy default forwarding', () => {
+  const SENTINEL_STRATEGY: CompactPromptStrategy = {
+    name: 'coord-sentinel',
+    buildFull: () => 'COORD_FULL',
+    buildPartial: () => 'COORD_PARTIAL',
+    buildIncremental: () => 'COORD_INCREMENTAL',
+  }
+
+  const PER_CALL_STRATEGY: CompactPromptStrategy = {
+    name: 'per-call',
+    buildFull: () => 'PER_CALL_FULL',
+    buildPartial: () => 'PER_CALL_PARTIAL',
+    buildIncremental: () => 'PER_CALL_INCREMENTAL',
+  }
+
+  it('top-level config.promptStrategy is injected into fullCompact via tryCompact', async () => {
+    const adapter = new CapturingMockAdapter()
+    const coordinator = new CompactionCoordinator({
+      microCompact: DEFAULT_MICROCOMPACT_CONFIG,
+      promptStrategy: SENTINEL_STRATEGY,
+    })
+    // Skip micro to force fullCompact (4th positional arg `skipMicro = true`)
+    const result = await coordinator.tryCompact(makeConversation(6), adapter, 'auto', true)
+    expect(result.type).toBe('full')
+    expect(adapter.lastPrompt).toBe('COORD_FULL')
+  })
+
+  it('tryPartialCompact uses coordinator default when options.promptStrategy is absent', async () => {
+    const adapter = new CapturingMockAdapter()
+    const coordinator = new CompactionCoordinator({
+      microCompact: DEFAULT_MICROCOMPACT_CONFIG,
+      promptStrategy: SENTINEL_STRATEGY,
+    })
+    await coordinator.tryPartialCompact(makeConversation(4), adapter, {
+      direction: 'up_to',
+      pivotIndex: 2,
+      trigger: 'manual',
+    })
+    expect(adapter.lastPrompt).toBe('COORD_PARTIAL')
+  })
+
+  it('tryPartialCompact: per-call options.promptStrategy overrides coordinator default', async () => {
+    const adapter = new CapturingMockAdapter()
+    const coordinator = new CompactionCoordinator({
+      microCompact: DEFAULT_MICROCOMPACT_CONFIG,
+      promptStrategy: SENTINEL_STRATEGY,
+    })
+    await coordinator.tryPartialCompact(makeConversation(4), adapter, {
+      direction: 'up_to',
+      pivotIndex: 2,
+      trigger: 'manual',
+      promptStrategy: PER_CALL_STRATEGY,
+    })
+    expect(adapter.lastPrompt).toBe('PER_CALL_PARTIAL')
+  })
+
+  it('type-level lock: compaction.fullCompact.promptStrategy is a TS error (Finding 1)', () => {
+    // This test has no runtime assertions — its value is the `@ts-expect-error`
+    // directive below. If the Omit lock in CompactionCoordinatorConfig is
+    // removed or weakened, the directive will become unused and TypeScript
+    // will fail compilation with "Unused '@ts-expect-error' directive".
+    //
+    // Spec §5.2 "type-level lock test".
+
+    // @ts-expect-error — promptStrategy must NOT be settable under fullCompact sub-config
+    const bad: CoordConfig = {
+      microCompact: DEFAULT_MICROCOMPACT_CONFIG,
+      fullCompact: { promptStrategy: SENTINEL_STRATEGY },
+    }
+    void bad  // silence unused-variable lint
+    expect(true).toBe(true)
   })
 })

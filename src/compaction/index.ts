@@ -4,6 +4,7 @@ import type {
   MicroCompactionResult,
   MicrocompactConfig,
   PartialCompactOptions,
+  CompactPromptStrategy,
 } from '../types/compaction.js'
 import type { BaseLLMAdapter } from '../types/adapter.js'
 import type { SessionMemoryCompactOptions } from './session-memory/compactor.js'
@@ -20,11 +21,27 @@ export type CompactionCoordinatorConfig = {
   microCompact: MicrocompactConfig
   /** 提供 sessionMemory 选项时优先使用会话记忆压缩 */
   sessionMemory?: Omit<SessionMemoryCompactOptions, 'trigger'>
-  fullCompact?: Omit<FullCompactOptions, 'trigger'>
+  /**
+   * 全量压缩子配置。注意：`promptStrategy` 被刻意从这里的类型中排除——
+   * 请在协调器顶层的 `promptStrategy` 字段设置（见下方），避免嵌套 `compaction.fullCompact.promptStrategy`
+   * 与顶层 `compaction.promptStrategy` 双路径歧义（规格 §3.3 Finding 1）。
+   */
+  fullCompact?: Omit<FullCompactOptions, 'trigger' | 'promptStrategy'>
   /** 语义去重配置，启用后在全量压缩前对消息进行语义评分 */
   semanticDedup?: SemanticDedupConfig
   /** 启用增量压缩（当存在上次压缩摘要时，优先使用增量更新） */
   enableIncrementalCompact?: boolean
+  /**
+   * 协调器级默认 compact prompt 策略。适用于所有压缩类型（full / partial / incremental），
+   * 除非有 per-call 覆盖。
+   *
+   * 4 级解析链（最高到最低）：
+   *   1. per-call `options.promptStrategy`（通过 `tryPartialCompact` 传入）
+   *   2. 本字段（协调器级默认）
+   *   3. `adapter.compactPromptStrategy`
+   *   4. `claudeCompactPromptStrategy`（硬编码兜底）
+   */
+  promptStrategy?: CompactPromptStrategy
 }
 
 export type CompactionCoordinatorResult =
@@ -63,6 +80,7 @@ export class CompactionCoordinator {
     if (config.fullCompact !== undefined) base.fullCompact = config.fullCompact
     if (config.semanticDedup !== undefined) base.semanticDedup = config.semanticDedup
     if (config.enableIncrementalCompact !== undefined) base.enableIncrementalCompact = config.enableIncrementalCompact
+    if (config.promptStrategy !== undefined) base.promptStrategy = config.promptStrategy
     this.config = base
   }
 
@@ -118,6 +136,9 @@ export class CompactionCoordinator {
             previousSummary: state.previousSummary,
             ...this.config.fullCompact,
             trigger,
+            ...(this.config.promptStrategy !== undefined
+              ? { promptStrategy: this.config.promptStrategy }
+              : {}),
           })
           this.updateSessionState(sessionKey, result.newMessages)
           return { type: 'full', result }
@@ -134,7 +155,13 @@ export class CompactionCoordinator {
       const embedder = (text: string) => adapter.embedText!(text)
       fullCompactOptions.dedupScores = await scorer.scoreMessages(messages, embedder)
     }
-    const fullResult = await fullCompact(messages, adapter, { ...fullCompactOptions, trigger })
+    const fullResult = await fullCompact(messages, adapter, {
+      ...fullCompactOptions,
+      trigger,
+      ...(this.config.promptStrategy !== undefined
+        ? { promptStrategy: this.config.promptStrategy }
+        : {}),
+    })
     this.updateSessionState(sessionKey, fullResult.newMessages)
     return { type: 'full', result: fullResult }
   }
@@ -151,7 +178,15 @@ export class CompactionCoordinator {
     adapter: BaseLLMAdapter,
     options: PartialCompactOptions,
   ): Promise<CompactionCoordinatorResult> {
-    const result = await partialCompact(messages, adapter, options)
+    // Per-call override wins; fall back to coordinator-level default.
+    // The low-level `partialCompact` then applies the remaining fallback levels
+    // (adapter default, then hardcoded Claude).
+    const mergedStrategy = options.promptStrategy ?? this.config.promptStrategy
+    const mergedOptions: PartialCompactOptions =
+      mergedStrategy !== undefined
+        ? { ...options, promptStrategy: mergedStrategy }
+        : options
+    const result = await partialCompact(messages, adapter, mergedOptions)
     return { type: 'partial', result }
   }
 
