@@ -13,7 +13,9 @@
  * 与 Claude 策略保持一致的部分：
  *   - `<analysis>` / `<summary>` XML 标签作为输出分隔符（OpenAI 官方支持
  *     XML 标签用于内容定界）
- *   - 9 段输出契约
+ *   - 9 段输出契约（包括标题大小写：`Errors and fixes` / `All user messages` 的
+ *     小写异常是刻意从 Claude 抄过来的，让两种策略产出的摘要可以直接逐段对比，
+ *     不是笔误；未来若要规范化大小写，需要在两种策略里同步修改。）
  *   - 示例输出块
  *
  * 参见 docs/superpowers/specs/2026-04-08-compact-prompt-strategy-design.md §3.2。
@@ -78,27 +80,38 @@ const EXAMPLE_OUTPUT_BODY = `<analysis>
    [Next step with direct quote]
 </summary>`
 
-const FULL_ANALYSIS_BODY = `Before your final summary, wrap your thinking in <analysis> tags. Chronologically analyze each message and section of the conversation. For each section, identify:
+/**
+ * 构造分析过程指令块。full 和 partial 的正文 96% 重叠，三处差异：
+ *   1. 开头句："Chronologically analyze each message..." vs "Focus ONLY on the messages in this recent segment..."
+ *   2. 第一条 bullet 末尾附加 "within this segment" 修饰（仅 partial）
+ *   3. 最后一条 bullet 末尾附加 "within this segment"（仅 partial）
+ *
+ * 用参数化函数合并，避免未来修改时两份拷贝漂移。
+ */
+function buildAnalysisBody(scope: 'full' | 'partial'): string {
+  const lead =
+    scope === 'full'
+      ? 'Chronologically analyze each message and section of the conversation. For each section, identify:'
+      : 'Focus ONLY on the messages in this recent segment (not any preserved earlier context). Identify:'
 
-- The user's explicit requests and intents
+  const scopeQualifier = scope === 'partial' ? ' within this segment' : ''
+  const userFeedbackClause =
+    scope === 'full' ? 'User feedback, especially corrections' : 'User feedback within this segment'
+
+  return `Before your final summary, wrap your thinking in <analysis> tags. ${lead}
+
+- The user's explicit requests and intents${scopeQualifier}
 - Your approach to addressing them
 - Key decisions, technical concepts, and code patterns
 - Specific details: file names, full code snippets, function signatures, file edits
 - Errors encountered and how they were fixed
-- User feedback, especially corrections
+- ${userFeedbackClause}
 
 Double-check for technical accuracy and completeness.`
+}
 
-const PARTIAL_ANALYSIS_BODY = `Before your final summary, wrap your thinking in <analysis> tags. Focus ONLY on the messages in this recent segment (not any preserved earlier context). Identify:
-
-- The user's explicit requests and intents within this segment
-- Your approach to addressing them
-- Key decisions, technical concepts, and code patterns
-- Specific details: file names, full code snippets, function signatures, file edits
-- Errors encountered and how they were fixed
-- User feedback within this segment
-
-Double-check for technical accuracy and completeness.`
+const FULL_ANALYSIS_BODY = buildAnalysisBody('full')
+const PARTIAL_ANALYSIS_BODY = buildAnalysisBody('partial')
 
 function buildAdditionalInstructions(opts: CompactPromptOptions): string {
   const parts: string[] = []
