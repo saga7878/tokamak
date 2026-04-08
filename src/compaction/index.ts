@@ -44,8 +44,16 @@ export type CompactionCoordinatorResult =
  */
 export class CompactionCoordinator {
   private config: CompactionCoordinatorConfig
-  private previousSummary: string | null = null
-  private lastCompactMessageCount = 0
+  /**
+   * 按 session 隔离的增量压缩状态（修复跨 session 数据泄漏）。
+   *
+   * summaryAnchorUuid = 上一轮压缩产生的 summary 消息的 uuid（而非最后一条消息）。
+   * 之所以锚定 summary 而非末尾，是为了修复和 messagesToKeepCount 的交互问题：
+   * 当上一轮保留了末尾 N 条消息时，下一轮若仅从末尾锚点往后 slice，
+   * 会把上一轮保留下来的 N 条消息完全丢弃；
+   * 改成从 summary 锚点的下一条开始 slice，就同时包含了之前保留的尾部和本轮新消息。
+   */
+  private sessionState = new Map<string, { previousSummary: string | null; summaryAnchorUuid: string | null }>()
 
   constructor(config: Partial<CompactionCoordinatorConfig> = {}) {
     const base: CompactionCoordinatorConfig = {
@@ -68,6 +76,8 @@ export class CompactionCoordinator {
     trigger: 'auto' | 'manual' = 'auto',
     /** 跳过微压缩（当调用方已经尝试过微压缩时使用，避免重复执行） */
     skipMicro = false,
+    /** session 标识（用于隔离增量压缩状态） */
+    sessionKey = '_default',
   ): Promise<CompactionCoordinatorResult> {
     // 1. 时间微压缩（可跳过）
     if (!skipMicro) {
@@ -91,18 +101,25 @@ export class CompactionCoordinator {
       }
     }
 
-    // 2.5 Incremental compact (if previous summary available)
-    if (this.config.enableIncrementalCompact && this.previousSummary) {
+    // 2.5 增量压缩（基于 summary uuid anchor 定位增量窗口，修复跨 session 泄漏和过期 slice）
+    const state = this.sessionState.get(sessionKey)
+    if (this.config.enableIncrementalCompact && state?.previousSummary) {
       try {
-        const newMessagesSinceLast = messages.slice(this.lastCompactMessageCount)
+        // 锚点是上一轮 summary 消息的 uuid；从它的下一条开始才是"上一轮 summary 之后的上下文"，
+        // 同时包含上一轮 messagesToKeepCount 保留的尾部 + 本轮新追加的消息
+        let newStartIndex = 0
+        if (state.summaryAnchorUuid) {
+          const anchorIdx = messages.findIndex(m => m.uuid === state.summaryAnchorUuid)
+          if (anchorIdx >= 0) newStartIndex = anchorIdx + 1
+        }
+        const newMessagesSinceLast = messages.slice(newStartIndex)
         if (newMessagesSinceLast.length >= 2) {
           const result = await incrementalCompact(newMessagesSinceLast, adapter, {
-            previousSummary: this.previousSummary,
+            previousSummary: state.previousSummary,
             ...this.config.fullCompact,
             trigger,
           })
-          this.previousSummary = this.extractSummaryText(result.newMessages)
-          this.lastCompactMessageCount = result.newMessages.length
+          this.updateSessionState(sessionKey, result.newMessages)
           return { type: 'full', result }
         }
       } catch {
@@ -118,8 +135,7 @@ export class CompactionCoordinator {
       fullCompactOptions.dedupScores = await scorer.scoreMessages(messages, embedder)
     }
     const fullResult = await fullCompact(messages, adapter, { ...fullCompactOptions, trigger })
-    this.previousSummary = this.extractSummaryText(fullResult.newMessages)
-    this.lastCompactMessageCount = fullResult.newMessages.length
+    this.updateSessionState(sessionKey, fullResult.newMessages)
     return { type: 'full', result: fullResult }
   }
 
@@ -146,10 +162,23 @@ export class CompactionCoordinator {
     return runTimeBasedMicrocompact(messages, this.config.microCompact.timeBased)
   }
 
-  private extractSummaryText(messages: NormalizedMessage[]): string | null {
-    const first = messages[0]
-    if (!first || typeof first.content !== 'string') return null
-    const match = first.content.match(/<context>([\s\S]*)<\/context>/)
-    return match?.[1]?.trim() ?? null
+  /** 清除指定 session 的增量压缩状态 */
+  clearSessionState(sessionKey: string): void {
+    this.sessionState.delete(sessionKey)
+  }
+
+  private updateSessionState(sessionKey: string, newMessages: NormalizedMessage[]): void {
+    // fullCompact 和 incrementalCompact 都产出 [summaryMessage, ...toKeep]，
+    // 因此第一条就是 summary；以它的 uuid 作为下一轮增量压缩的锚点
+    const first = newMessages[0]
+    let summary: string | null = null
+    if (first && typeof first.content === 'string') {
+      const match = first.content.match(/<context>([\s\S]*)<\/context>/)
+      summary = match?.[1]?.trim() ?? null
+    }
+    this.sessionState.set(sessionKey, {
+      previousSummary: summary,
+      summaryAnchorUuid: first?.uuid ?? null,
+    })
   }
 }

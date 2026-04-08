@@ -17,13 +17,14 @@ type InternalHistory = ContentChangeHistory & { lastAccessedAt: number }
  *
  * 评分公式：
  *   base = 1 - changeRate（变化越少越稳定）
- *   decay = exp(-0.1 * roundsSinceLastChange)（最近变化过则衰减）
+ *   stabilityBoost = 1 - exp(-0.1 * roundsSinceLastChange)（越久没变越稳定）
  *   lengthBonus = min(0.1, contentLength / 100_000)（越长的内容通常越稳定）
- *   score = min(1, base * decay + lengthBonus)
+ *   score = min(1, base * stabilityBoost + lengthBonus)
  */
 export class StabilityAnalyzer {
   private histories = new Map<string, InternalHistory>()
-  private lastContents = new Map<string, string>()
+  /** 存 hash 而非原始内容，避免大字符串驻留内存 */
+  private lastHashes = new Map<string, number>()
   private maxEntries: number
   private ttlMs: number
 
@@ -58,12 +59,12 @@ export class StabilityAnalyzer {
         lastAccessedAt: Date.now(),
       }
       this.histories.set(key, entry)
-      this.lastContents.set(key, content)
+      this.lastHashes.set(key, currentHash)
       this.evictIfNeeded()
       return this.scoreFromHistory(entry, content.length)
     }
 
-    const changed = currentHash !== djb2Hash(this.lastContents.get(key) ?? '')
+    const changed = currentHash !== (this.lastHashes.get(key) ?? 0)
     const updated: InternalHistory = {
       key,
       totalObservations: prev.totalObservations + 1,
@@ -77,7 +78,7 @@ export class StabilityAnalyzer {
     this.histories.delete(key)
     this.histories.set(key, updated)
 
-    if (changed) this.lastContents.set(key, content)
+    if (changed) this.lastHashes.set(key, currentHash)
 
     this.evictIfNeeded()
     return this.scoreFromHistory(updated, content.length)
@@ -98,7 +99,7 @@ export class StabilityAnalyzer {
   /** 重置指定 key 的历史（会话结束时调用） */
   reset(key: string): void {
     this.histories.delete(key)
-    this.lastContents.delete(key)
+    this.lastHashes.delete(key)
   }
 
   /**
@@ -111,7 +112,7 @@ export class StabilityAnalyzer {
     for (const [key, entry] of this.histories) {
       if (now - entry.lastAccessedAt > this.ttlMs) {
         this.histories.delete(key)
-        this.lastContents.delete(key)
+        this.lastHashes.delete(key)
         evicted++
       }
     }
@@ -124,15 +125,27 @@ export class StabilityAnalyzer {
       // Map 按插入顺序迭代，第一个 key 就是最旧的
       const oldestKey = this.histories.keys().next().value as string
       this.histories.delete(oldestKey)
-      this.lastContents.delete(oldestKey)
+      this.lastHashes.delete(oldestKey)
     }
   }
 
+  /**
+   * 评分公式（修正版）：
+   *   base = 1 - changeRate     （变化越少越稳定）
+   *   stabilityBoost = 1 - exp(-0.1 * roundsSinceLastChange)
+   *     → 长期未变 = 接近 1（奖励稳定），刚变过 = 接近 0（惩罚不稳定）
+   *   lengthBonus = min(0.1, contentLength / 100_000)
+   *   score = min(1, base * stabilityBoost + lengthBonus)
+   *
+   * 修正前的 bug：使用 exp(-0.1 * rounds) 导致稳定 50 轮的内容评分接近 0。
+   * 修正后使用 1 - exp(-0.1 * rounds)，稳定越久分数越高。
+   */
   private scoreFromHistory(history: ContentChangeHistory, contentLength: number): number {
     if (history.totalObservations === 0) return 0
     const changeRate = history.changes / history.totalObservations
-    const recencyDecay = Math.exp(-0.1 * history.roundsSinceLastChange)
+    // 修正：1 - exp() 而非 exp()，使长期稳定的内容得高分
+    const stabilityBoost = 1 - Math.exp(-0.1 * history.roundsSinceLastChange)
     const lengthBonus = Math.min(0.1, contentLength / 100_000)
-    return Math.min(1, (1 - changeRate) * recencyDecay + lengthBonus)
+    return Math.min(1, (1 - changeRate) * stabilityBoost + lengthBonus)
   }
 }

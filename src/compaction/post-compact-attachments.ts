@@ -114,7 +114,7 @@ export function injectPostCompactAttachments(
       const content = truncateContent(file.content, config.maxTokensPerFile)
       const actualTokens = roughTokenCount(content)
       if (usedTokens + actualTokens > config.totalTokenBudget) break
-      blocks.push({ type: 'text', text: `<file path="${file.path}">\n${content}\n</file>` })
+      blocks.push({ type: 'text', text: `<file path="${escapeXmlAttr(file.path)}">\n${content}\n</file>` })
       usedTokens += actualTokens
     }
   }
@@ -128,7 +128,7 @@ export function injectPostCompactAttachments(
       const content = truncateContent(skill.content, config.maxTokensPerSkill)
       const actualTokens = roughTokenCount(content)
       if (usedSkillTokens + actualTokens > config.skillsTokenBudget) break
-      blocks.push({ type: 'text', text: `<skill name="${skill.path}">\n${content}\n</skill>` })
+      blocks.push({ type: 'text', text: `<skill name="${escapeXmlAttr(skill.path)}">\n${content}\n</skill>` })
       usedSkillTokens += actualTokens
     }
   }
@@ -152,11 +152,21 @@ export function injectPostCompactAttachments(
   return [...messages, attachmentMessage]
 }
 
-/** 将内容截断到指定 token 限制 */
+/** 转义 XML 属性中的特殊字符，防止注入 */
+function escapeXmlAttr(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** 将内容截断到指定 token 限制（安全处理 surrogate pair） */
 function truncateContent(content: string, maxTokens: number): string {
   const tokens = roughTokenCount(content)
   if (tokens <= maxTokens) return content
   const ratio = maxTokens / tokens
-  const maxBytes = Math.floor(content.length * ratio)
-  return content.slice(0, maxBytes) + '\n... [truncated]'
+  let end = Math.floor(content.length * ratio)
+  // 避免切断 surrogate pair（高代理 0xD800-0xDBFF 后必须跟低代理）
+  if (end > 0 && end < content.length) {
+    const code = content.charCodeAt(end - 1)
+    if (code >= 0xD800 && code <= 0xDBFF) end--
+  }
+  return content.slice(0, end) + '\n... [truncated]'
 }

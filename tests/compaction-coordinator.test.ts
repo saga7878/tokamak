@@ -16,7 +16,7 @@ class MockAdapter extends BaseLLMAdapter {
   supportsPromptCaching() { return false }
   supportsCacheEditing() { return false }
   async countTokens(): Promise<TokenCountResult | null> { return null }
-  async generateCompactSummary(): Promise<string> { return '<summary>full compact result</summary>' }
+  async generateCompactSummary(_msgs: NormalizedMessage[]): Promise<string> { return '<summary>full compact result</summary>' }
   injectCacheBreakpoints(msgs: NormalizedMessage[], _: CacheScope): NormalizedMessage[] { return msgs }
 }
 
@@ -154,6 +154,69 @@ describe('CompactionCoordinator', () => {
         pivotIndex: 2,
       })
       expect(result.type).toBe('partial')
+    })
+  })
+
+  // ── 回归：enableIncrementalCompact + messagesToKeepCount > 0 不得丢失前一轮保留的尾部 ──
+  describe('incremental compact preserves prior kept tail', () => {
+    it('does not drop previously kept messages across successive incremental compacts', async () => {
+      // 自定义 adapter，记录每次压缩时传给 LLM 的消息
+      const seen: NormalizedMessage[][] = []
+      class RecordingAdapter extends MockAdapter {
+        override async generateCompactSummary(
+          msgs: NormalizedMessage[],
+        ): Promise<string> {
+          seen.push(msgs)
+          return '<summary>S</summary>'
+        }
+      }
+
+      const coord = new CompactionCoordinator({
+        microCompact: {
+          timeBased: { enabled: false, gapThresholdMinutes: 60, keepRecent: 5 },
+          cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+        },
+        enableIncrementalCompact: true,
+        fullCompact: { messagesToKeepCount: 2 },
+      })
+
+      const adapter = new RecordingAdapter()
+
+      // 第一轮：对 m1..m6 做全量压缩，保留尾部 m5、m6
+      const first = [
+        makeMsg('m1', 'user', 'old 1'),
+        makeMsg('m2', 'assistant', 'old 2'),
+        makeMsg('m3', 'user', 'old 3'),
+        makeMsg('m4', 'assistant', 'old 4'),
+        makeMsg('m5', 'user', 'keep 5'),
+        makeMsg('m6', 'assistant', 'keep 6'),
+      ]
+      const r1 = await coord.tryCompact(first, adapter, 'auto')
+      expect(r1.type).toBe('full')
+      if (r1.type !== 'full') return
+      // 结构校验：[summary, m5, m6]
+      expect(r1.result.newMessages.length).toBe(3)
+      expect(r1.result.newMessages[1]?.uuid).toBe('m5')
+      expect(r1.result.newMessages[2]?.uuid).toBe('m6')
+
+      // 调用方把新消息追加到上一轮输出后面
+      const afterFirst = r1.result.newMessages
+      const second = [
+        ...afterFirst,
+        makeMsg('m7', 'user', 'new 7'),
+        makeMsg('m8', 'assistant', 'new 8'),
+      ]
+
+      // 第二轮：应该走增量路径
+      const r2 = await coord.tryCompact(second, adapter, 'auto')
+      expect(r2.type).toBe('full')
+      if (r2.type !== 'full') return
+
+      // 第二轮喂给 LLM 的消息，必须包含前一轮保留的尾部 m5，
+      // 否则 m5 的内容会永远丢失
+      const secondBatch = seen[1]!
+      const summarizedUuids = secondBatch.map((m) => m.uuid)
+      expect(summarizedUuids).toContain('m5')
     })
   })
 

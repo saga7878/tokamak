@@ -147,6 +147,7 @@ export {
   flattenApiRounds,
 } from './utils/grouping.js'
 export {
+  getContentBlocks,
   extractText,
   hasTextContent,
   stripImages,

@@ -21,9 +21,16 @@ export function bytesPerTokenForFileType(fileExtension: string): number {
 /**
  * 粗略估算字符串的 token 数。
  * 移植自 Claude Code roughTokenCountEstimation()。
+ *
+ * 修正：使用 UTF-8 字节长度而非字符数，防止 CJK/emoji 内容低估。
+ * 中文每字符 3 字节，bytesPerToken=4 → 1000 中文字 ≈ 750 tokens（合理）。
+ * 之前用 content.length（字符数）→ 1000/4=250 tokens（低估 3 倍）。
  */
 export function roughTokenCount(content: string, bytesPerToken = 4): number {
-  return Math.round(content.length / bytesPerToken)
+  const byteLength = typeof Buffer !== 'undefined'
+    ? Buffer.byteLength(content, 'utf8')
+    : new TextEncoder().encode(content).length
+  return Math.round(byteLength / bytesPerToken)
 }
 
 /** 估算单个 ContentBlock 的 token 数 */
@@ -84,11 +91,12 @@ export function estimateMessageTokens(msg: NormalizedMessage): number {
  * 移植自 Claude Code estimateMessageTokens()（microCompact.ts）：
  * 在原始估算值上乘以 4/3 保守系数，防止低估导致压缩触发过晚。
  */
+/**
+ * 估算消息列表的总 token 数。
+ * 修正：包含所有角色（含 system），Claude Code 的系统提示可达 50K+ tokens。
+ */
 export function estimateMessagesTokens(messages: NormalizedMessage[]): number {
-  const raw = messages.reduce<number>((sum, msg) => {
-    if (msg.role !== 'user' && msg.role !== 'assistant') return sum
-    return sum + estimateMessageTokens(msg)
-  }, 0)
+  const raw = messages.reduce<number>((sum, msg) => sum + estimateMessageTokens(msg), 0)
   // 4/3 保守系数（来自 Claude Code，补偿特殊 token、JSON overhead 等）
   return Math.ceil(raw * (4 / 3))
 }

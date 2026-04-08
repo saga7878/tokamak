@@ -72,10 +72,11 @@ describe('estimateMessagesTokens', () => {
     expect(estimateMessagesTokens(messages)).toBe(134)
   })
 
-  it('ignores system messages in token count', () => {
+  it('includes system messages in token count (Claude Code parity)', () => {
     const messages: NormalizedMessage[] = [
       { uuid: '1', role: 'system', content: 'a'.repeat(400), timestamp: new Date() },
     ]
-    expect(estimateMessagesTokens(messages)).toBe(0)
+    // 修正：系统消息也算入 token 总量（来自 Claude Code 行为，系统提示常 50K+ tokens）
+    expect(estimateMessagesTokens(messages)).toBeGreaterThan(0)
   })
 })

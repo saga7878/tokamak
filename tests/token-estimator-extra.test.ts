@@ -115,15 +115,15 @@ describe('estimateMessageTokens - additional block types', () => {
 })
 
 describe('estimateMessagesTokens', () => {
-  it('skips system role messages', () => {
+  it('includes system role messages (Claude Code parity, system prompts can be 50K+ tokens)', () => {
     const msgs = [
       makeMsg('system', 'big system prompt ' + 'x'.repeat(4000)),
       makeMsg('user', 'a'.repeat(400)),
     ]
     const withSystem = estimateMessagesTokens(msgs)
     const withoutSystem = estimateMessagesTokens([makeMsg('user', 'a'.repeat(400))])
-    // Both should be equal since system is ignored
-    expect(withSystem).toBe(withoutSystem)
+    // 修正：系统消息必须算入，否则大系统提示导致压缩触发太晚
+    expect(withSystem).toBeGreaterThan(withoutSystem)
   })
 
   it('applies 4/3 conservative factor to sum', () => {

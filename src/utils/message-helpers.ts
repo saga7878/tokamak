@@ -5,6 +5,12 @@ export function createUUID(): string {
   return randomUUID()
 }
 
+/** 类型守卫：获取消息的 ContentBlock[] 内容，string 或 null/undefined 返回空数组 */
+export function getContentBlocks(msg: NormalizedMessage): ContentBlock[] {
+  if (!msg.content || typeof msg.content === 'string') return []
+  return msg.content as ContentBlock[]
+}
+
 /** 从消息内容中提取纯文本 */
 export function extractText(msg: NormalizedMessage): string {
   if (typeof msg.content === 'string') return msg.content
@@ -74,13 +80,21 @@ export function createCompactBoundaryMessage(options: {
   }
 }
 
-/** 找到最后一个压缩边界标记之后的第一个消息 index（-1 表示没有边界） */
+/**
+ * 找到最后一个压缩边界标记之后的第一个消息 index（-1 表示没有边界）。
+ *
+ * 检测方式：压缩后的第一条消息是包含 <context> 标签的 user 消息（由 wrapSummaryAsContext 生成）。
+ * 这比之前使用未设置的 _compactBoundary 属性更可靠。
+ */
 export function findLastCompactBoundaryIndex(messages: NormalizedMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
-    // 压缩边界以 'system' role 的特殊 uuid 格式存储在消息列表外，
-    // 这里通过约定的 metadata 字段标识
     const msg = messages[i]
-    if (msg && (msg as unknown as { _compactBoundary?: boolean })._compactBoundary) {
+    if (
+      msg &&
+      msg.role === 'user' &&
+      typeof msg.content === 'string' &&
+      msg.content.startsWith('<context>')
+    ) {
       return i
     }
   }

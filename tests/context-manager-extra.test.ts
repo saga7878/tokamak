@@ -319,3 +319,117 @@ describe('ContextWindowManager.prepareMessages - additional paths', () => {
     }
   })
 })
+
+// ── 回归测试：Codex adversarial review 发现的 2 个 high 级 bug ──
+
+describe('ContextWindowManager - throwing pre-hook does not leak lock', () => {
+  it('releases compactionLocks even when pre-hook throws', async () => {
+    const manager = makeManager({
+      bufferTokens: 100,
+      maxConsecutiveCompactionFailures: 10,
+    })
+
+    // 注册一个会抛异常的 pre-hook
+    manager.hooks.registerPre('throwing', () => {
+      throw new Error('hook exploded')
+    })
+
+    // 构造超过阈值的消息，触发压缩路径
+    const bigMsgs: NormalizedMessage[] = Array.from({ length: 400 }, (_, i) =>
+      makeMsg(`m${i}`, 'user', 'a'.repeat(2000)),
+    )
+
+    // 第一次调用：pre-hook 抛错，但 lock 必须被释放
+    await manager.prepareMessages(bigMsgs, { sessionKey: 'lock-test' })
+
+    // 移除坏 hook，第二次调用必须还能再次尝试压缩
+    manager.hooks.unregister('throwing')
+
+    // 如果 lock 泄漏，第二次调用会跳过压缩路径 — 这里我们可以通过
+    // 第二次调用不应该抛 "lock still held" 来验证
+    const result = await manager.prepareMessages(bigMsgs, { sessionKey: 'lock-test' })
+    // 仅要求调用成功完成，说明 lock 已释放
+    expect(result).toBeDefined()
+  })
+
+  it('clearSession releases any residual serialization chain', async () => {
+    const manager = makeManager()
+
+    // 手动往 Map 里塞个 chain 模拟残留状态
+    ;(manager as unknown as { compactionChains: Map<string, Promise<void>> }).compactionChains.set(
+      'stuck-session',
+      Promise.resolve(),
+    )
+
+    manager.clearSession('stuck-session')
+
+    expect(
+      (manager as unknown as { compactionChains: Map<string, Promise<void>> }).compactionChains.has(
+        'stuck-session',
+      ),
+    ).toBe(false)
+  })
+})
+
+describe('ContextWindowManager - clearSession clears coordinator incremental state', () => {
+  it('clearSession invokes compactor.clearSessionState', () => {
+    const manager = makeManager()
+    const clearSpy = vi.spyOn(
+      (manager as unknown as { compactor: { clearSessionState: (k: string) => void } }).compactor,
+      'clearSessionState',
+    )
+
+    manager.clearSession('session-a')
+
+    expect(clearSpy).toHaveBeenCalledWith('session-a')
+  })
+})
+
+// ── 并发串行化：同 session 重叠的 prepareMessages 不得跳过压缩 ──
+
+describe('ContextWindowManager - concurrent prepareMessages on same session', () => {
+  it('serializes overlapping calls so both compactions run, one at a time', async () => {
+    let inFlight = 0
+    let maxConcurrent = 0
+    let summaryCalls = 0
+
+    class SlowCompactAdapter extends MockAdapter {
+      override async generateCompactSummary(): Promise<string> {
+        summaryCalls++
+        inFlight++
+        if (inFlight > maxConcurrent) maxConcurrent = inFlight
+        await new Promise((res) => setTimeout(res, 30))
+        inFlight--
+        return '<summary>slow summary</summary>'
+      }
+    }
+
+    const manager = new ContextWindowManager({
+      adapter: new SlowCompactAdapter(),
+      model: 'mock',
+      autoCompact: true,
+      microCompact: {
+        timeBased: { enabled: false, gapThresholdMinutes: 60, keepRecent: 5 },
+        cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+      },
+      compaction: {},
+    })
+
+    const bigText = 'x'.repeat(700_000)
+    const msgsA = [makeMsg('a1', 'user', bigText)]
+    const msgsB = [makeMsg('b1', 'user', bigText)]
+
+    const [r1, r2] = await Promise.all([
+      manager.prepareMessages(msgsA, { sessionKey: 'hot' }),
+      manager.prepareMessages(msgsB, { sessionKey: 'hot' }),
+    ])
+
+    // 两次调用都必须触发压缩，后来者不得被 lock 静默跳过
+    expect(r1.wasCompacted).toBe(true)
+    expect(r2.wasCompacted).toBe(true)
+    // 两次都调了 LLM（各自独立的输入）
+    expect(summaryCalls).toBe(2)
+    // 但同一时刻只能有一个压缩在飞（串行）
+    expect(maxConcurrent).toBe(1)
+  })
+})

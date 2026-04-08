@@ -185,10 +185,10 @@ describe('findLastCompactBoundaryIndex', () => {
     expect(findLastCompactBoundaryIndex(msgs)).toBe(-1)
   })
 
-  it('returns index of last compact boundary marker', () => {
+  it('returns index of last compact summary message (user message starting with <context>)', () => {
     const msgs = [
       makeMsg('1', 'user', 'hello'),
-      Object.assign(makeMsg('2', 'system', 'boundary'), { _compactBoundary: true }),
+      makeMsg('2', 'user', '<context>\nThe following is a summary...\n</context>'),
       makeMsg('3', 'assistant', 'hi'),
     ]
     expect(findLastCompactBoundaryIndex(msgs)).toBe(1)

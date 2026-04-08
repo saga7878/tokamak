@@ -115,6 +115,12 @@ export class ContextWindowManager {
   private sessions = new CompactionSessionRegistry()
   private thresholdCalc: ThresholdCalculator
   private emit: TelemetryEmitter
+  /**
+   * 并发保护：同 session 的压缩必须串行化。
+   * Map value 是当前 session 正在运行的压缩 promise；后续调用会 await 它再进入自己的临界区，
+   * 避免「第二次调用直接绕过压缩返回超限 prompt」的竞态。
+   */
+  private compactionChains = new Map<string, Promise<void>>()
   /** Post-compact 清理链 */
   readonly cleanup = new PostCompactCleanupChain()
   /** 压缩 Hooks 管理器 */
@@ -208,18 +214,31 @@ export class ContextWindowManager {
       const circuitOpen = failures >= maxFailures
 
       if (!circuitOpen && estimatedTokens >= thresholds.autoCompactThreshold) {
-        const hookCtx = {
-          trigger: 'auto' as const,
-          messageCount: messages.length,
-          sessionKey,
-        }
+        // 按 session 串行：必须等待上一轮同 session 的压缩完成后再进入自己的临界区。
+        // 旧实现用 Set 作为 lock，第二个并发调用会直接跳过压缩并返回超限 prompt。
+        const previousChain = this.compactionChains.get(sessionKey)
 
-        const preResult = await this.hooks.runPreHooks(messages, hookCtx)
+        const runCritical = async (): Promise<void> => {
+          if (previousChain) {
+            // 前一轮失败不应阻塞本轮；失败已经在里面记账了
+            await previousChain.catch(() => {})
+          }
 
-        if (!preResult.cancelled) {
+          // 等待期间熔断器可能被其它 call 触发，需要重新检查
+          if (this.sessions.getConsecutiveFailures(sessionKey) >= maxFailures) return
+
+          const hookCtx = {
+            trigger: 'auto' as const,
+            messageCount: messages.length,
+            sessionKey,
+          }
+
           try {
+            const preResult = await this.hooks.runPreHooks(messages, hookCtx)
+            if (preResult.cancelled) return
+
             const result = await this.compactor.tryCompact(
-              preResult.messages, this.adapter, 'auto', true, // skipMicro: 已在 Step 1 尝试过
+              preResult.messages, this.adapter, 'auto', true, sessionKey,
             )
 
             if (result.type !== 'none' && result.type !== 'micro') {
@@ -308,6 +327,17 @@ export class ContextWindowManager {
           }
         }
 
+        const chain = runCritical()
+        this.compactionChains.set(sessionKey, chain)
+        try {
+          await chain
+        } finally {
+          // 只在自己仍是链尾时清理，避免后续调用已经挂上去的新 chain 被误删
+          if (this.compactionChains.get(sessionKey) === chain) {
+            this.compactionChains.delete(sessionKey)
+          }
+        }
+
         estimatedTokens = this.tokenCounter.estimate(messages)
       }
     }
@@ -372,7 +402,14 @@ export class ContextWindowManager {
     messages: NormalizedMessage[],
     sessionKey: string,
   ): Promise<NormalizedMessage[]> {
-    const result = await this.compactor.tryCompact(messages, this.adapter, 'manual')
+    // 透传 sessionKey 到 coordinator，防止手动压缩跨 session 污染增量状态
+    const result = await this.compactor.tryCompact(
+      messages,
+      this.adapter,
+      'manual',
+      false,
+      sessionKey,
+    )
 
     if (result.type === 'none') return messages
     if (result.type === 'micro') return result.result.messages
@@ -392,10 +429,14 @@ export class ContextWindowManager {
     return this.breakDetector.getState(sessionKey)
   }
 
-  /** 清理会话状态 */
+  /** 清理会话状态（包括 coordinator 增量压缩状态和任何残留串行化链） */
   clearSession(sessionKey: string): void {
     this.breakDetector.clearSession(sessionKey)
     this.sessions.clearSession(sessionKey)
+    // 清理 coordinator 的增量压缩状态，防止 sessionKey 复用时带着过期摘要
+    this.compactor.clearSessionState(sessionKey)
+    // 丢弃残留的串行化链（无法 cancel 已经在飞的压缩，但后续 call 不会再 await 它）
+    this.compactionChains.delete(sessionKey)
   }
 
   /** 获取当前熔断器状态 */
