@@ -110,3 +110,35 @@ describe('partialCompact prompt strategy resolution', () => {
     expect(capturedPrompt).toContain('CRITICAL: Respond with TEXT ONLY')
   })
 })
+
+// ── incrementalCompact tests ──────────────────────────────────────────────────
+
+import { incrementalCompact } from '../src/compaction/full/incremental-compactor.js'
+
+describe('incrementalCompact prompt strategy resolution', () => {
+  it('level 1: per-call options.promptStrategy wins', async () => {
+    const adapter = new StubAdapter()
+    adapter.setStrategy(openaiCompactPromptStrategy)
+    await incrementalCompact(makeMessages(), adapter, {
+      previousSummary: 'PREV',
+      promptStrategy: SENTINEL_STRATEGY,
+    })
+    expect(capturedPrompt).toBe('SENTINEL_INCREMENTAL_PROMPT')
+  })
+
+  it('level 3: adapter.compactPromptStrategy', async () => {
+    const adapter = new StubAdapter()
+    adapter.setStrategy(openaiCompactPromptStrategy)
+    await incrementalCompact(makeMessages(), adapter, { previousSummary: 'PREV' })
+    expect(capturedPrompt).toContain('# Task')
+    expect(capturedPrompt).toContain('<previous-summary>')
+    expect(capturedPrompt).toContain('PREV')
+  })
+
+  it('level 4: claude fallback', async () => {
+    const adapter = new StubAdapter()
+    await incrementalCompact(makeMessages(), adapter, { previousSummary: 'PREV' })
+    expect(capturedPrompt).toContain('CRITICAL: Respond with TEXT ONLY')
+    expect(capturedPrompt).toContain('PREV')
+  })
+})
