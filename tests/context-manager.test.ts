@@ -5,7 +5,7 @@ import type { NormalizedMessage } from '../src/types/message.js'
 import type { ModelContextConfig } from '../src/types/context.js'
 import type { CacheScope } from '../src/types/cache.js'
 import type { GenerateSummaryOptions, TokenCountResult } from '../src/types/adapter.js'
-import { DEFAULT_MICROCOMPACT_CONFIG } from '../src/types/compaction.js'
+import { DEFAULT_MICROCOMPACT_CONFIG, CompactPromptStrategy } from '../src/types/compaction.js'
 
 // ── Mock adapter ──────────────────────────────────────────────────────────────
 
@@ -38,6 +38,20 @@ class MockAdapter extends BaseLLMAdapter {
   }
   injectCacheBreakpoints(messages: NormalizedMessage[], _scope: CacheScope): NormalizedMessage[] {
     return messages
+  }
+}
+
+// Capturing variant of MockAdapter — records the prompt argument of
+// generateCompactSummary. Used by the manual-partial e2e test.
+class CapturingMockAdapter extends MockAdapter {
+  lastPrompt: string | null = null
+  override async generateCompactSummary(
+    _messages: NormalizedMessage[],
+    prompt: string,
+    _options: GenerateSummaryOptions,
+  ): Promise<string> {
+    this.lastPrompt = prompt
+    return '<summary>captured e2e</summary>'
   }
 }
 
@@ -233,5 +247,42 @@ describe('ContextWindowManager.afterApiCall()', () => {
     // Since we haven't called recordPromptState, checkForBreak returns null
     // Let's test by using the detector directly
     expect(onCacheBreak).not.toHaveBeenCalled()
+  })
+})
+
+describe('ContextWindowManager.partialCompact honors coordinator-level promptStrategy (Finding 2 e2e)', () => {
+  it('manual partialCompact path feeds the prompt through the coordinator default strategy', async () => {
+    const adapter = new CapturingMockAdapter(200_000)
+
+    const sentinelStrategy: CompactPromptStrategy = {
+      name: 'ctx-mgr-sentinel',
+      buildFull: () => 'CTX_MGR_FULL',
+      buildPartial: () => 'CTX_MGR_PARTIAL_SENTINEL',
+      buildIncremental: () => 'CTX_MGR_INCREMENTAL',
+    }
+
+    const manager = new ContextWindowManager({
+      adapter,
+      model: 'claude-sonnet-4-6',
+      autoCompact: false,
+      microCompact: {
+        timeBased: { enabled: false, gapThresholdMinutes: 60, keepRecent: 5 },
+        cacheEdit: { enabled: false, triggerThreshold: 10, keepRecent: 5 },
+      },
+      compaction: {
+        promptStrategy: sentinelStrategy,
+      },
+    })
+
+    const messages: NormalizedMessage[] = [
+      makeMsg('m1', 'user', 'hello'),
+      makeMsg('m2', 'assistant', 'hi'),
+      makeMsg('m3', 'user', 'next'),
+      makeMsg('m4', 'assistant', 'ok'),
+    ]
+
+    await manager.partialCompact(messages, 'test-session', 'up_to', 2)
+
+    expect(adapter.lastPrompt).toBe('CTX_MGR_PARTIAL_SENTINEL')
   })
 })
