@@ -1,7 +1,7 @@
 import type { NormalizedMessage } from './message.js'
 import type { ModelContextConfig } from './context.js'
 import type { CacheScope } from './cache.js'
-import type { CompactionQualityScore } from './compaction.js'
+import type { CompactionQualityScore, CompactPromptStrategy } from './compaction.js'
 
 export type GenerateSummaryOptions = {
   maxOutputTokens: number
@@ -90,4 +90,24 @@ export abstract class BaseLLMAdapter {
     originalMessages: NormalizedMessage[],
     summary: string,
   ): Promise<CompactionQualityScore | null>
+
+  // ── Optional: pluggable compact prompt strategy ───────────────────────
+
+  /**
+   * Adapter-recommended compact prompt strategy.
+   *
+   * Default: `undefined`. Callers resolving the prompt strategy fall back
+   * through coordinator config → adapter default → hardcoded Claude strategy.
+   *
+   * Returning `undefined` here (instead of importing and returning
+   * `claudeCompactPromptStrategy`) keeps `src/types/adapter.ts` free of any
+   * dependency on `src/compaction/`, avoiding a module-layer inversion.
+   *
+   * Subclasses that want to ship an adapter-specific default (e.g.,
+   * `OpenAIAdapter` returning `openaiCompactPromptStrategy`) should override
+   * this getter.
+   */
+  get compactPromptStrategy(): CompactPromptStrategy | undefined {
+    return undefined
+  }
 }

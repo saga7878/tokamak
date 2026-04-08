@@ -2,6 +2,10 @@ import { describe, it, expect, vi } from 'vitest'
 import { AnthropicAdapter } from '../src/adapters/anthropic.js'
 import { OpenAIAdapter } from '../src/adapters/openai.js'
 import type { NormalizedMessage } from '../src/types/message.js'
+import type { ModelContextConfig } from '../src/types/context.js'
+import type { CacheScope } from '../src/types/cache.js'
+import type { GenerateSummaryOptions, TokenCountResult } from '../src/types/adapter.js'
+import { BaseLLMAdapter } from '../src/types/adapter.js'
 
 // ── Mock Anthropic client ─────────────────────────────────────────────────────
 
@@ -501,5 +505,29 @@ describe('OpenAIAdapter', () => {
       const result = adapter.injectCacheBreakpoints(msgs, 'session')
       expect(result).toBe(msgs)
     })
+  })
+})
+
+// ── BaseLLMAdapter tests ──────────────────────────────────────────
+
+describe('BaseLLMAdapter.compactPromptStrategy', () => {
+  class StubAdapter extends BaseLLMAdapter {
+    normalizeMessage(raw: unknown): NormalizedMessage {
+      return raw as NormalizedMessage
+    }
+    denormalizeMessages(m: NormalizedMessage[]): unknown[] { return m }
+    getModelConfig(_model: string): ModelContextConfig {
+      return { contextWindowSize: 100_000, maxOutputTokens: 4096, maxCompactOutputTokens: 20_000 }
+    }
+    supportsPromptCaching() { return false }
+    supportsCacheEditing() { return false }
+    async countTokens(_m: NormalizedMessage[], _t?: unknown[]): Promise<TokenCountResult | null> { return null }
+    async generateCompactSummary(_m: NormalizedMessage[], _p: string, _o: GenerateSummaryOptions) { return '' }
+    injectCacheBreakpoints(m: NormalizedMessage[], _s: CacheScope) { return m }
+  }
+
+  it('defaults to undefined (caller must fall back to claude strategy)', () => {
+    const a = new StubAdapter()
+    expect(a.compactPromptStrategy).toBeUndefined()
   })
 })
