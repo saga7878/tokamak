@@ -38,7 +38,7 @@ export type FullCompactOptions = {
    * 可选的 compact prompt 策略覆盖（per-call）。在 4 级解析链中优先级最高：
    * `per-call` → `coordinator config` → `adapter default` → `Claude fallback`。
    */
-  promptStrategy?: CompactPromptStrategy
+  promptStrategy?: CompactPromptStrategy | undefined
 }
 
 /**
@@ -182,6 +182,8 @@ export async function partialCompact(
     }
   }
 
+  // 注意：partialCompact 不传 dedupAnnotation——PartialCompactOptions 没有 dedupScores 字段，
+  // 局部定向压缩不走语义去重流程，无需引导 LLM 对冗余消息进行差异化权重处理。
   const prompt = strategy.buildPartial({
     customInstructions: options.customInstructions,
   })

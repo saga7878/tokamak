@@ -136,9 +136,7 @@ export class CompactionCoordinator {
             previousSummary: state.previousSummary,
             ...this.config.fullCompact,
             trigger,
-            ...(this.config.promptStrategy !== undefined
-              ? { promptStrategy: this.config.promptStrategy }
-              : {}),
+            promptStrategy: this.config.promptStrategy,
           })
           this.updateSessionState(sessionKey, result.newMessages)
           return { type: 'full', result }
@@ -155,15 +153,10 @@ export class CompactionCoordinator {
       const embedder = (text: string) => adapter.embedText!(text)
       fullCompactOptions.dedupScores = await scorer.scoreMessages(messages, embedder)
     }
-    // 条件 spread（而非直接赋值）：FullCompactOptions.promptStrategy 字段的类型是
-    // bare `?: CompactPromptStrategy`（没有 `| undefined`），在 exactOptionalPropertyTypes
-    // 下，把可能 undefined 的值直接赋进去会是 type error。只在有真实值时才加字段。
     const fullResult = await fullCompact(messages, adapter, {
       ...fullCompactOptions,
       trigger,
-      ...(this.config.promptStrategy !== undefined
-        ? { promptStrategy: this.config.promptStrategy }
-        : {}),
+      promptStrategy: this.config.promptStrategy,
     })
     this.updateSessionState(sessionKey, fullResult.newMessages)
     return { type: 'full', result: fullResult }
