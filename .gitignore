@@ -1,5 +1,11 @@
 node_modules/
 dist/
+dist-bench/
 coverage/
+benchmarks/reports/
+benchmarks/data/locomo10.json
+benchmarks/data/locomo_mc10.jsonl
 *.tsbuildinfo
 .DS_Store
+.env
+memory.db

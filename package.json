@@ -16,11 +16,18 @@
     "build": "tsc",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bench": "tsc -p tsconfig.bench.json && node dist-bench/benchmarks/run.js",
+    "bench:niah": "tsc -p tsconfig.bench.json && node dist-bench/benchmarks/run-niah-legacy.js",
+    "bench:typecheck": "tsc -p tsconfig.bench.json --noEmit"
   },
   "devDependencies": {
+    "@langchain/anthropic": "^0.3",
+    "@langchain/core": "^0.3",
+    "@langchain/openai": "^0.4",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "^3.2.4",
+    "mem0ai": "^2.4.6",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },
